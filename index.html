@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Three-way match checker: PO, goods receipt and invoice</title>
+<meta name="description" content="Match supplier invoices against purchase orders and goods receipts, apply price tolerances, and see which invoices can be paid and which are blocked.">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1b2430;--muted:#5b6675;--line:#dde2e8;--accent:#be185d;--accent-ink:#fff;--soft:#fcf0f5;--ok:#0f766e;--bad:#b42318;--warn:#a16207}
+@media (prefers-color-scheme:dark){:root{--bg:#141016;--card:#1e1820;--ink:#efe8ee;--muted:#ab9fae;--line:#352b37;--accent:#f9a8d4;--accent-ink:#3a0b22;--soft:#2c1c27;--ok:#2dd4bf;--bad:#ff8a80;--warn:#fbbf24}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header,main,footer{max-width:1120px;margin:0 auto;padding:0 20px}
+header{padding-top:34px}
+h1{font-size:1.7rem;margin:0 0 6px}
+h2{font-size:1.05rem;margin:0 0 10px}
+.lead{color:var(--muted);margin:0 0 20px;max-width:68ch}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:18px}
+.inputs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+@media (max-width:900px){.inputs{grid-template-columns:1fr}}
+label{display:block;font-size:.85rem;color:var(--muted);margin:0 0 4px}
+textarea{width:100%;min-height:190px;font:.82rem/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px;white-space:pre;overflow-x:auto}
+.tol{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;margin-top:14px}
+.tol div{width:200px}
+input{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button{font:inherit;border:0;border-radius:8px;padding:9px 16px;cursor:pointer;background:var(--accent);color:var(--accent-ink)}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.hint{font-size:.85rem;color:var(--muted)}
+.err{color:var(--bad);font-size:.9rem;white-space:pre-line;margin-top:10px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px}
+.stat{background:var(--soft);border-radius:10px;padding:10px 12px}
+.stat b{display:block;font-size:1.3rem}
+.stat span{font-size:.8rem;color:var(--muted)}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--muted);font-size:.78rem;font-weight:600}
+td.n,th.n{text-align:right;white-space:nowrap}
+td.nw{white-space:nowrap}
+.tag{display:inline-block;border-radius:6px;padding:1px 8px;font-size:.78rem;font-weight:700;white-space:nowrap}
+.t-ok{background:var(--soft);color:var(--ok)}
+.t-blocked{background:var(--bad);color:var(--card)}
+.t-rejected{background:var(--ink);color:var(--card)}
+.why{display:block;font-size:.82rem;color:var(--bad);margin-top:3px}
+.note{display:block;font-size:.82rem;color:var(--muted);margin-top:3px}
+.neg{color:var(--bad)}
+footer{padding:10px 20px 40px;color:var(--muted);font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+  <h1>Three-way match checker</h1>
+  <p class="lead">Before a supplier is paid, the invoice should agree with what was ordered (purchase order) and what actually arrived (goods receipt). Paste the three lists and see which invoice lines can be paid and which would be blocked, with the reason.</p>
+</header>
+<main>
+  <section class="card" aria-labelledby="in-h">
+    <h2 id="in-h">Data</h2>
+    <div class="inputs">
+      <div><label for="po">Purchase order lines: po, item, material, qty, price</label><textarea id="po" spellcheck="false"></textarea></div>
+      <div><label for="gr">Goods receipts: po, item, date, qty (negative = reversal)</label><textarea id="gr" spellcheck="false"></textarea></div>
+      <div><label for="inv">Invoice lines: invoice, date, po, item, qty, price</label><textarea id="inv" spellcheck="false"></textarea></div>
+    </div>
+    <div class="tol">
+      <div><label for="pct">Price increase allowed (%)</label><input id="pct" type="number" min="0" step="any" value="5"></div>
+      <div><label for="amt">Price increase allowed per line (RM)</label><input id="amt" type="number" min="0" step="any" value="50"></div>
+      <div style="width:auto"><button id="sample">Load sample data</button> <button class="ghost" id="clear">Clear</button></div>
+    </div>
+    <p class="hint">Dates as YYYY-MM-DD. Only goods received on or before the invoice date count. A line is blocked if the price goes over either limit; a lower price is accepted.</p>
+    <div class="err" id="err" role="alert"></div>
+  </section>
+
+  <section class="card" aria-labelledby="r-h">
+    <h2 id="r-h">Invoice check</h2>
+    <div class="stats" id="stats" aria-live="polite"></div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Invoice</th><th>Date</th><th>PO / item</th><th class="n">Qty</th><th class="n">Price</th><th class="n">PO price</th><th class="n">Value (RM)</th><th>Result</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+
+  <section class="card" aria-labelledby="g-h">
+    <h2 id="g-h">GR/IR by purchase order line</h2>
+    <p class="hint" style="margin-top:0">Goods received minus goods invoiced, valued at the PO price. A positive balance means goods arrived but the invoice has not; a negative one means the supplier billed for goods not yet received.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>PO / item</th><th>Material</th><th class="n">Ordered</th><th class="n">Received</th><th class="n">Invoiced</th><th class="n">Balance (RM)</th><th>State</th></tr></thead>
+      <tbody id="grir"></tbody>
+    </table></div>
+  </section>
+</main>
+<footer>All sample data is invented. In SAP the same checks happen during invoice verification (MIRO); blocked invoices are posted with a payment block and released later (MRBR) once the goods arrive or the price is agreed. Real tolerance settings are configured per company code and can differ.</footer>
+<script src="match.js"></script>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var S = {
+    po: "po,item,material,qty,price\n4500000101,10,MAT-10001,12000,0.18\n4500000101,20,MAT-10002,6,640.00\n4500000102,10,MAT-10004,100,9.50\n4500000102,20,MAT-10006,30000,0.04\n4500000103,10,MAT-10005,200,14.50",
+    gr: "po,item,date,qty\n4500000101,10,2027-01-04,12000\n4500000101,20,2027-01-04,6\n4500000102,10,2027-01-06,60\n4500000102,20,2027-01-06,30000\n4500000102,20,2027-01-07,-2000\n4500000103,10,2027-01-12,200",
+    inv: "invoice,date,po,item,qty,price\nVI-0001,2027-01-05,4500000101,10,12000,0.18\nVI-0001,2027-01-05,4500000101,20,6,652.00\nVI-0002,2027-01-08,4500000102,10,100,9.50\nVI-0002,2027-01-08,4500000102,20,28000,0.04\nVI-0003,2027-01-10,4500000103,10,200,14.20\nVI-0004,2027-01-11,4500000199,10,50,3.00"
+  };
+  function load() { $("po").value = S.po; $("gr").value = S.gr; $("inv").value = S.inv; render(); }
+  var money = function (x) { return x.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+  var num = function (x) { return x.toLocaleString("en-MY", { maximumFractionDigits: 3 }); };
+  function td(tr, text, cls) { var c = document.createElement("td"); c.textContent = text; if (cls) c.className = cls; tr.appendChild(c); return c; }
+
+  function render() {
+    var a = Match.readTable($("po").value, Match.PO, "PO"), b = Match.readTable($("gr").value, Match.GR, "Goods receipt"), c = Match.readTable($("inv").value, Match.INV, "Invoice");
+    var keys = {}, dup = [];
+    a.rows.forEach(function (p) { var k = p.po + "/" + p.item; if (keys[k]) dup.push("PO line " + k + " appears twice; the first one is used"); keys[k] = 1; });
+    $("err").textContent = a.errors.concat(b.errors, c.errors, dup).join("\n");
+    var seen = {}, pos = a.rows.filter(function (p) { var k = p.po + "/" + p.item; if (seen[k]) return false; seen[k] = 1; return true; });
+    var r = Match.check(pos, b.rows, c.rows, { pct: (Number($("pct").value) || 0) / 100, amount: Number($("amt").value) || 0 });
+
+    var T = r.totals;
+    $("stats").innerHTML = new Array(5).join('<div class="stat"><b></b><span></span></div>');
+    var pl = function (n, w) { return n + " " + (n === 1 ? "line" : "lines") + " " + w; };
+    [["RM " + money(T.ok), pl(T.counts.ok, "ready to pay")], ["RM " + money(T.blocked), pl(T.counts.blocked, "blocked")],
+     ["RM " + money(T.rejected), pl(T.counts.rejected, "rejected (no PO)")], [c.rows.length, "invoice lines checked"]]
+      .forEach(function (x, i) { var t = $("stats").children[i]; t.querySelector("b").textContent = x[0]; t.querySelector("span").textContent = x[1]; });
+
+    var tb = $("rows"); tb.innerHTML = "";
+    if (!r.lines.length) tb.innerHTML = '<tr><td colspan="8" class="hint">Add invoice lines above.</td></tr>';
+    r.lines.forEach(function (l) {
+      var tr = document.createElement("tr"), v = l.inv;
+      td(tr, v.invoice, "nw"); td(tr, v.date, "nw"); td(tr, v.po + " / " + v.item, "nw"); td(tr, num(v.qty), "n");
+      td(tr, money(v.price), "n"); td(tr, l.poPrice != null ? money(l.poPrice) : "-", "n"); td(tr, money(l.value), "n");
+      var cell = td(tr, ""), tag = document.createElement("span");
+      tag.className = "tag t-" + l.status; tag.textContent = l.status === "ok" ? "ready to pay" : l.status; cell.appendChild(tag);
+      l.reasons.forEach(function (x) { var s = document.createElement("span"); s.className = "why"; s.textContent = x; cell.appendChild(s); });
+      (l.notes || []).forEach(function (x) { var s = document.createElement("span"); s.className = "note"; s.textContent = x; cell.appendChild(s); });
+      tb.appendChild(tr);
+    });
+
+    var gb = $("grir"); gb.innerHTML = "";
+    r.grir.forEach(function (g) {
+      var tr = document.createElement("tr");
+      td(tr, g.po + " / " + g.item, "nw"); td(tr, g.material); td(tr, num(g.ordered), "n"); td(tr, num(g.received), "n"); td(tr, num(g.invoiced), "n");
+      td(tr, money(g.balance), "n" + (g.balance < 0 ? " neg" : "")); td(tr, g.state);
+      gb.appendChild(tr);
+    });
+  }
+
+  ["po", "gr", "inv", "pct", "amt"].forEach(function (id) { $(id).addEventListener("input", render); });
+  $("sample").addEventListener("click", load);
+  $("clear").addEventListener("click", function () {
+    $("po").value = "po,item,material,qty,price\n"; $("gr").value = "po,item,date,qty\n"; $("inv").value = "invoice,date,po,item,qty,price\n"; render(); $("po").focus();
+  });
+  load();
+})();
+</script>
+</body>
+</html>
